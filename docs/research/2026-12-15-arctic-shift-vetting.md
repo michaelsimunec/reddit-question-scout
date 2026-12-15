@@ -2,7 +2,7 @@
 
 Why: Reddit's signed-out RSS feeds answer 404 (since November 2026), so the scout reads nothing live. Arctic Shift, a public Reddit archive, was chosen as a second source on 2026-12-15.
 
-Rules followed: ~/.claude/skills/tool-vetting/SKILL.md. Nothing installed, built or signed into. Public docs, `gh api` metadata and plain GET requests to the API only. This re-checks an earlier vetting (2026-11-24, kept outside this repo) that reached the same verdict.
+Rules followed: read only. Nothing installed, built or signed into. Public docs, `gh api` metadata and plain GET requests to the API only. This re-checks an earlier vetting (2026-11-24, kept outside this repo) that reached the same verdict.
 
 | Item | Verdict | Pin | Licence | Why |
 |---|---|---|---|---|
@@ -16,6 +16,7 @@ Rules followed: ~/.claude/skills/tool-vetting/SKILL.md. Nothing installed, built
 - Search limits, from api/README.md and live calls: `query` "requires one of: author, subreddit" (live answer to a sitewide query); `subreddit=Coffee&query=grinder` answered HTTP 422 `{"data":null,"error":"Timeout. Maybe slow down a bit"}`. `limit=100` on r/espresso timed out the same way; `limit=50&after=7d` worked.
 - `fields=` does not accept `removed_by_category` (HTTP 422 "not a valid field"), so the scout reads full records, which carry it.
 - Freshness: newest r/espresso post 5 minutes old, r/Coffee 7 minutes old (2026-12-15).
+- Removal marks are a snapshot: in 50 r/Coffee posts from one to four days earlier, `retrieved_on` was within minutes of posting for all of them. The 46 marked `automod_filtered` had no votes above 1 and at most 1 comment each; the 2 unmarked ones had up to 19 comments.
 - What we run: only `scout/arctic.py` (standard library `urllib` and `json`). No code from the project is downloaded or executed.
 
 ## Conditions of use (built into scout/arctic.py)

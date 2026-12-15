@@ -9,8 +9,9 @@ What changes against the feeds:
 - Only subreddit listings. The archive refuses a search across all of Reddit, and a keyword search inside
   a busy subreddit times out, so a topic's "queries" are skipped here. The free keyword filter does that
   job on the subreddit posts instead.
-- A post the archive marks as removed (by a moderator, automod or Reddit) is dropped: there is no thread
-  left to answer.
+- A post the archive marked as removed (by a moderator, automod or Reddit) is dropped: there is usually
+  no thread left to answer. The mark is taken when the archive copies the post, within minutes, and is not
+  updated, so a post a moderator approves later is missed.
 
 Posts come out in the same shape as feeds.parse_feed, with the same "t3_" ids, so the seen table, the filter
 and everything after it work the same with either source.
