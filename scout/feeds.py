@@ -128,15 +128,19 @@ def parse_feed(data: bytes) -> list[dict]:
     return posts
 
 
-def read_all(feeds: list[Feed], source: Source) -> tuple[list[dict], int]:
+def read_all(feeds: list[Feed], source: Source,
+             parse: Callable[[bytes], "list[dict] | None"] = parse_feed) -> tuple[list[dict], int]:
     """Every post from every feed, once each (the same post often shows up in a subreddit and a search),
-    and how many feeds could be read at all."""
+    and how many feeds could be read at all. parse turns one answer into posts; arctic.parse_posts returns
+    None for an answer that is an error, which counts as a feed that could not be read."""
     posts: dict[str, dict] = {}
     read = 0
     for path, params in feeds:
         data = source(path, params)
-        if data:
-            read += 1
-        for p in parse_feed(data) if data else []:
+        found = parse(data) if data else None
+        if found is None:
+            continue
+        read += 1
+        for p in found:
             posts.setdefault(p["id"], p)
     return list(posts.values()), read

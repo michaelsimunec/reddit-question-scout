@@ -1,7 +1,8 @@
 """Command line.
 
   python3 -m scout scan topics/home-coffee.json                    read reddit.com and write a digest
-  python3 -m scout scan topics/home-coffee.json --feeds DIR        read saved feeds from a folder instead
+  python3 -m scout scan topics/home-coffee.json --source arctic    read the Arctic Shift archive instead
+  python3 -m scout scan topics/home-coffee.json --feeds DIR        read saved feeds (or saved archive answers)
   python3 -m scout list                                            posts in past digests, not yet handled
   python3 -m scout done <id, link or title words>                  mark one as answered
   python3 -m scout skip <id, link or title words>                  mark one as skipped
@@ -16,14 +17,21 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import digest, feeds, filters, judge, store
+from . import arctic, digest, feeds, filters, judge, store
 
 
 def scan(a: argparse.Namespace, conn, model: judge.Model = judge.ask_model) -> str:
     topic = json.loads(a.topic.read_text())
-    source = feeds.folder_source(a.feeds) if a.feeds else feeds.http_source()
-    wanted = feeds.topic_feeds(topic)
-    posts, read = feeds.read_all(wanted, source)
+    if getattr(a, "source", "rss") == "arctic":
+        source = arctic.folder_source(a.feeds) if a.feeds else arctic.http_source()
+        wanted, parse = arctic.topic_feeds(topic, a.max_age_days), arctic.parse_posts
+        if topic.get("queries"):
+            print(f"the archive cannot search all of Reddit: {len(topic['queries'])} search(es) skipped, "
+                  "subreddits only", file=sys.stderr)
+    else:
+        source = feeds.folder_source(a.feeds) if a.feeds else feeds.http_source()
+        wanted, parse = feeds.topic_feeds(topic), feeds.parse_feed
+    posts, read = feeds.read_all(wanted, source, parse)
     if wanted and not read:
         sys.exit(f"all {len(wanted)} feeds failed, so nothing was scanned (see the skip notes above).")
     now = a.now or datetime.now(timezone.utc)
@@ -58,7 +66,9 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("scan", help="read feeds, score, draft, write a digest")
     s.add_argument("topic", type=Path)
-    s.add_argument("--feeds", type=Path, help="a folder of saved feeds to read instead of reddit.com")
+    s.add_argument("--source", choices=("rss", "arctic"), default="rss",
+                   help="rss: Reddit's own feeds (closed since November 2026); arctic: the Arctic Shift archive")
+    s.add_argument("--feeds", type=Path, help="a folder of saved feeds (or saved archive answers) to read instead")
     s.add_argument("--out", type=Path, help="write the digest here (default: print it)")
     s.add_argument("--now", type=when, help="treat this ISO time as now (for saved feeds)")
     s.add_argument("--max-age-days", type=int, default=7)

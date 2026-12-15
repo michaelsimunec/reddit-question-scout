@@ -1,19 +1,23 @@
 """Feeds, the free filter, scoring, drafts, the seen table and the command line. No network, no model."""
 
+import io
 import json
 import subprocess
+import urllib.error
 import sys
 import tempfile
 import unittest
 from argparse import Namespace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
-from scout import digest, feeds, filters, judge, store
+from scout import arctic, digest, feeds, filters, judge, store
 from scout.__main__ import scan
 
 ROOT = Path(__file__).resolve().parents[1]
 FEEDS = ROOT / "examples/feeds"
+ARCHIVE = ROOT / "examples/arctic"
 TOPIC = json.loads((ROOT / "topics/home-coffee.json").read_text())
 NOW = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
 KEYWORDS = filters.compile_keywords(TOPIC["keywords"])
@@ -87,6 +91,90 @@ class LiveReader(unittest.TestCase):
     def test_429_retries_once(self):
         self.assertEqual(self.run_with([429, b"<feed/>"])[0], b"<feed/>")
         self.assertIsNone(self.run_with([429, 429])[0])
+
+
+class Archive(unittest.TestCase):
+    """The Arctic Shift source, on the invented saved answers in examples/arctic and a faked network."""
+
+    def posts(self):
+        return feeds.read_all(arctic.topic_feeds(TOPIC), arctic.folder_source(ARCHIVE), arctic.parse_posts)
+
+    def test_subreddits_only(self):
+        self.assertEqual(arctic.topic_feeds(TOPIC), [("/r/Coffee/new", {"limit": 50, "after": "7d"}),
+                                                    ("/r/espresso/new", {"limit": 50, "after": "7d"})])
+
+    def test_same_shape_and_candidates_as_the_feeds(self):
+        posts, read = self.posts()
+        self.assertEqual(read, 2)
+        self.assertNotIn("t3_demo010", [p["id"] for p in posts])  # removed by automod: dropped
+        by_id = {p["id"]: p for p in posts}
+        rss = {p["id"]: p for p in demo_posts()}
+        for pid in ("t3_demo001", "t3_demo005", "t3_demo007"):
+            self.assertEqual({k: by_id[pid][k] for k in ("title", "body", "created", "subreddit")},
+                             {k: rss[pid][k] for k in ("title", "body", "created", "subreddit")})
+        self.assertEqual(by_id["t3_demo009"]["url"], "https://www.reddit.com/r/espresso/comments/demo009/")  # not the outside link
+        cands = filters.candidates(posts, KEYWORDS, set(), NOW)
+        self.assertEqual([p["id"] for p in cands], ["t3_demo001", "t3_demo007", "t3_demo009", "t3_demo005", "t3_demo003"])
+
+    def test_bad_answers_count_as_failed_reads(self):
+        for bad in (b'{"data": null, "error": "Timeout. Maybe slow down a bit"}', b'{"data": [', b"[]", b'{"data": {}}'):
+            with mock.patch("sys.stderr", io.StringIO()):
+                self.assertIsNone(arctic.parse_posts(bad))
+        weird = b'{"data": [{"id": "../x", "subreddit": "Coffee", "created_utc": 1}, {"id": "abc", "subreddit": "Coffee"}, 5,' \
+                b' {"id": "ok1", "subreddit": "Coffee", "created_utc": "1797370200", "title": "a &amp; b?", "selftext": null}]}'
+        self.assertEqual([(p["id"], p["title"], p["body"]) for p in arctic.parse_posts(weird)], [("t3_ok1", "a & b?", "")])
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "r_Coffee_new.json").write_bytes(b'{"data": null, "error": "Timeout"}')
+            with mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(feeds.read_all(arctic.topic_feeds(TOPIC), arctic.folder_source(Path(tmp)), arctic.parse_posts)[1], 0)
+
+    def run_with(self, answers, path="/r/Coffee/new"):
+        calls, sleeps = [], []
+
+        def fake_urlopen(req, timeout):
+            calls.append(req.full_url)
+            a = answers.pop(0)
+            if isinstance(a, tuple):
+                raise urllib.error.HTTPError(req.full_url, a[0], "", a[1], io.BytesIO(b'{"error": "slow down"}'))
+            return io.BytesIO(a)
+        with mock.patch("urllib.request.urlopen", fake_urlopen), mock.patch("time.sleep", sleeps.append), \
+                mock.patch("sys.stderr", io.StringIO()) as err:
+            result = arctic.http_source()(path, {"limit": 50, "after": "7d"})
+        return result, calls, sleeps, err.getvalue()
+
+    def test_request_and_429_wait(self):
+        result, calls, sleeps, _ = self.run_with([(429, {"X-RateLimit-Reset": "30"}), b'{"data": []}'])
+        self.assertEqual(result, b'{"data": []}')
+        self.assertEqual(calls[0], "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=Coffee&limit=50&sort=desc&after=7d")
+        self.assertEqual(sleeps, [30.0])
+        self.assertEqual(self.run_with([(429, {"X-RateLimit-Reset": "99999"}), (429, {})])[2], [arctic.MAX_RESET_WAIT_S])
+
+    def test_errors_and_searches_skip_with_a_note(self):
+        result, calls, sleeps, err = self.run_with([(422, {}), b'{"data": []}'])  # timeout: once more, half as many
+        self.assertEqual((result, sleeps), (b'{"data": []}', [arctic.PAUSE_S]))
+        self.assertIn("limit=25", calls[1])
+        result, calls, _, err = self.run_with([(422, {}), (422, {})])
+        self.assertIsNone(result)
+        self.assertIn("HTTP 422 (slow down)", err)
+        result, calls, _, err = self.run_with([(503, {})])
+        self.assertEqual((result, len(calls)), (None, 1))
+        result, calls, _, err = self.run_with([], path="/search")
+        self.assertEqual((result, calls), (None, []))
+        self.assertIn("only reads subreddit listings", err)
+
+    def test_scan_with_the_archive(self):
+        def model(prompt):
+            if prompt.startswith("You screen"):
+                return json.dumps([{"id": "t3_demo001", "score": 9, "why": "a"}, {"id": "t3_demo009", "score": 7, "why": "c"}])
+            return "Grind finer and keep the dose."
+        args = Namespace(topic=ROOT / "topics/home-coffee.json", feeds=ARCHIVE, now=NOW, max_age_days=7, max_picks=5,
+                         source="arctic")
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("sys.stderr", io.StringIO()) as err:
+            conn = store.connect(Path(tmp) / "seen.db")
+            text = scan(args, conn, model)
+        self.assertIn("2 of 5 candidate posts", text)
+        self.assertIn("https://www.reddit.com/r/espresso/comments/demo009/", text)
+        self.assertIn("1 search(es) skipped", err.getvalue())
 
 
 class Filter(unittest.TestCase):
