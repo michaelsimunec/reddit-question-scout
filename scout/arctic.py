@@ -35,7 +35,8 @@ from .feeds import MAX_FEED_BYTES, TIMEOUT_S, USER_AGENT, Feed, Source
 API = "https://arctic-shift.photon-reddit.com/api/posts/search"
 PAUSE_S = 4            # one request at a time, at least 4 s apart: a free service, used gently
 MAX_RESET_WAIT_S = 120  # the longest a 429 may make us wait before the one retry
-LIMIT = 50              # as many as the feeds gave; 100 timed out on r/espresso (2026-12-15), 50 did not
+MAX_POSTS = 100         # posts read per subreddit and scan
+PAGE = 50               # per request: 100 in one request timed out on r/espresso (2026-12-15), 50 did not
 ID = re.compile(r"^[a-z0-9]{1,13}$")
 SUB = re.compile(r"^[A-Za-z0-9_]{2,21}$")
 
@@ -43,7 +44,7 @@ SUB = re.compile(r"^[A-Za-z0-9_]{2,21}$")
 def topic_feeds(topic: dict, max_age_days: int = 7) -> list[Feed]:
     """The newest posts of each subreddit from the past max_age_days. Searches are left out: the archive
     cannot run them (see above)."""
-    return [(f"/r/{urllib.parse.quote(s)}/new", {"limit": LIMIT, "after": f"{max_age_days}d"})
+    return [(f"/r/{urllib.parse.quote(s)}/new", {"limit": MAX_POSTS, "after": f"{max_age_days}d"})
             for s in topic.get("subreddits", [])]
 
 
@@ -53,45 +54,76 @@ def subreddit_of(path: str) -> str | None:
 
 
 def http_source(pause_s: float = PAUSE_S) -> Source:
-    """Reads the archive, one subreddit at a time, pause_s apart. A 429 waits for the archive's own reset
-    time (capped) and retries once; a 422 (the archive's "Timeout") retries once for half as many posts;
-    any other error skips that subreddit with a note."""
+    """Reads the archive, one request at a time, pause_s apart. A subreddit is read in pages of PAGE posts,
+    newest first, until it has params["limit"] posts (MAX_POSTS at most) or runs out. A 429 waits for the
+    archive's own reset time (capped) and retries once; a 422 (the archive's "Timeout") retries once for
+    half as many posts; any other error skips the subreddit, or keeps the pages already read."""
     last = [0.0]
+
+    def fetch(sub: str, query: dict) -> tuple[bytes | None, int]:
+        """One answer, and how many posts it was asked for (fewer after a timeout)."""
+        try:
+            for attempt in (1, 2):
+                wait = last[0] + pause_s - time.monotonic()
+                if last[0] and wait > 0:
+                    time.sleep(wait)
+                url = f"{API}?{urllib.parse.urlencode(query)}"
+                req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+                try:
+                    with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
+                        return r.read(MAX_FEED_BYTES), query["limit"]
+                except urllib.error.HTTPError as e:
+                    last[0] = time.monotonic()
+                    if e.code == 429 and attempt == 1:
+                        time.sleep(reset_wait(e.headers))
+                        continue
+                    if e.code == 422 and attempt == 1 and query["limit"] > 1:
+                        query = {**query, "limit": query["limit"] // 2}
+                        continue
+                    print(f"skip r/{sub}: archive answered HTTP {e.code} {error_text(e)}".rstrip(), file=sys.stderr)
+                    return None, 0
+        except (urllib.error.URLError, OSError) as e:
+            print(f"skip r/{sub}: {e}", file=sys.stderr)
+            return None, 0
+        finally:
+            last[0] = time.monotonic()
 
     def read(path: str, params: dict) -> bytes | None:
         sub = subreddit_of(path)
         if sub is None:
             print(f"skip {path}: the archive only reads subreddit listings", file=sys.stderr)
             return None
-        wait = last[0] + pause_s - time.monotonic()
-        if last[0] and wait > 0:
-            time.sleep(wait)
-        query = {"subreddit": sub, "limit": min(int(params.get("limit", LIMIT)), LIMIT), "sort": "desc"}
+        want = max(1, min(int(params.get("limit", MAX_POSTS)), MAX_POSTS))
+        query = {"subreddit": sub, "limit": min(PAGE, want), "sort": "desc"}
         if params.get("after"):
             query["after"] = params["after"]
-        try:
-            for attempt in (1, 2):
-                url = f"{API}?{urllib.parse.urlencode(query)}"
-                req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-                try:
-                    with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
-                        return r.read(MAX_FEED_BYTES)
-                except urllib.error.HTTPError as e:
-                    if e.code == 429 and attempt == 1:
-                        time.sleep(reset_wait(e.headers))
-                        continue
-                    if e.code == 422 and attempt == 1 and query["limit"] > 1:
-                        query["limit"] //= 2
-                        time.sleep(pause_s)
-                        continue
-                    print(f"skip r/{sub}: archive answered HTTP {e.code} {error_text(e)}".rstrip(), file=sys.stderr)
-                    return None
-        except (urllib.error.URLError, OSError) as e:
-            print(f"skip r/{sub}: {e}", file=sys.stderr)
-            return None
-        finally:
-            last[0] = time.monotonic()
+        items: list = []
+        while len(items) < want:
+            data, asked = fetch(sub, {**query, "limit": min(query["limit"], want - len(items))})
+            page = page_items(data) if data else None
+            if page is None:
+                if not items:
+                    return data  # an error answer is passed on, so parse_posts can report it
+                print(f"r/{sub}: kept the first {len(items)} posts, the next page failed", file=sys.stderr)
+                break
+            items += page
+            stamps = [p.get("created_utc") for p in page if isinstance(p, dict)]
+            stamps = [t for t in stamps if isinstance(t, (int, float))]
+            if len(page) < asked or not stamps:  # a short page: nothing older is left
+                break
+            query["before"] = int(min(stamps))  # the next page starts below the oldest post so far
+        return json.dumps({"data": items}).encode()
     return read
+
+
+def page_items(data: bytes) -> list | None:
+    """The list of records in one answer, or None if the answer is not one."""
+    try:
+        doc = json.loads(data)
+    except (ValueError, UnicodeDecodeError):
+        return None
+    items = doc.get("data") if isinstance(doc, dict) else None
+    return items if isinstance(items, list) else None
 
 
 def reset_wait(headers) -> float:

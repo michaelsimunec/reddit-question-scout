@@ -100,8 +100,8 @@ class Archive(unittest.TestCase):
         return feeds.read_all(arctic.topic_feeds(TOPIC), arctic.folder_source(ARCHIVE), arctic.parse_posts)
 
     def test_subreddits_only(self):
-        self.assertEqual(arctic.topic_feeds(TOPIC), [("/r/Coffee/new", {"limit": 50, "after": "7d"}),
-                                                    ("/r/espresso/new", {"limit": 50, "after": "7d"})])
+        self.assertEqual(arctic.topic_feeds(TOPIC), [("/r/Coffee/new", {"limit": 100, "after": "7d"}),
+                                                    ("/r/espresso/new", {"limit": 100, "after": "7d"})])
 
     def test_same_shape_and_candidates_as_the_feeds(self):
         posts, read = self.posts()
@@ -128,7 +128,7 @@ class Archive(unittest.TestCase):
             with mock.patch("sys.stderr", io.StringIO()):
                 self.assertEqual(feeds.read_all(arctic.topic_feeds(TOPIC), arctic.folder_source(Path(tmp)), arctic.parse_posts)[1], 0)
 
-    def run_with(self, answers, path="/r/Coffee/new"):
+    def run_with(self, answers, path="/r/Coffee/new", limit=50):
         calls, sleeps = [], []
 
         def fake_urlopen(req, timeout):
@@ -139,19 +139,35 @@ class Archive(unittest.TestCase):
             return io.BytesIO(a)
         with mock.patch("urllib.request.urlopen", fake_urlopen), mock.patch("time.sleep", sleeps.append), \
                 mock.patch("sys.stderr", io.StringIO()) as err:
-            result = arctic.http_source()(path, {"limit": 50, "after": "7d"})
+            result = arctic.http_source()(path, {"limit": limit, "after": "7d"})
         return result, calls, sleeps, err.getvalue()
 
     def test_request_and_429_wait(self):
         result, calls, sleeps, _ = self.run_with([(429, {"X-RateLimit-Reset": "30"}), b'{"data": []}'])
         self.assertEqual(result, b'{"data": []}')
         self.assertEqual(calls[0], "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=Coffee&limit=50&sort=desc&after=7d")
-        self.assertEqual(sleeps, [30.0])
-        self.assertEqual(self.run_with([(429, {"X-RateLimit-Reset": "99999"}), (429, {})])[2], [arctic.MAX_RESET_WAIT_S])
+        self.assertEqual(sleeps[0], 30.0)
+        self.assertEqual(self.run_with([(429, {"X-RateLimit-Reset": "99999"}), (429, {})])[2][0], arctic.MAX_RESET_WAIT_S)
+
+    def test_two_pages_make_100(self):
+        def page(n, newest):
+            return json.dumps({"data": [{"id": f"p{newest - i}", "created_utc": newest - i} for i in range(n)]}).encode()
+        result, calls, _, _ = self.run_with([page(50, 1000), page(50, 950)], limit=100)
+        self.assertEqual(len(json.loads(result)["data"]), 100)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("before=951", calls[1])
+        result, calls, _, _ = self.run_with([page(30, 1000)], limit=100)  # a short page: nothing older left
+        self.assertEqual((len(json.loads(result)["data"]), len(calls)), (30, 1))
+        result, calls, _, _ = self.run_with([page(50, 1000), (422, {}), page(25, 950), page(25, 925)], limit=100)
+        self.assertEqual((len(json.loads(result)["data"]), len(calls)), (100, 4))  # a timed-out page goes on in 25s
+        result, calls, _, err = self.run_with([page(50, 1000), (503, {})], limit=100)  # page 2 fails: keep page 1
+        self.assertEqual(len(json.loads(result)["data"]), 50)
+        self.assertIn("next page failed", err)
 
     def test_errors_and_searches_skip_with_a_note(self):
         result, calls, sleeps, err = self.run_with([(422, {}), b'{"data": []}'])  # timeout: once more, half as many
-        self.assertEqual((result, sleeps), (b'{"data": []}', [arctic.PAUSE_S]))
+        self.assertEqual(json.loads(result), {"data": []})
+        self.assertTrue(sleeps and max(sleeps) <= arctic.PAUSE_S)
         self.assertIn("limit=25", calls[1])
         result, calls, _, err = self.run_with([(422, {}), (422, {})])
         self.assertIsNone(result)

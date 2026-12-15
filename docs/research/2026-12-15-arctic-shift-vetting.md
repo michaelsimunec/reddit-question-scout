@@ -21,7 +21,7 @@ Rules followed: read only. Nothing installed, built or signed into. Public docs,
 
 ## Conditions of use (built into scout/arctic.py)
 
-1. Sequential requests, at least 4 seconds apart, one per subreddit per scan.
+1. Sequential requests, at least 4 seconds apart, at most two pages of 50 posts per subreddit per scan.
 2. On 429, wait the `X-RateLimit-Reset` seconds (2 minutes at most) and retry once; on a timeout (422) retry once for half as many posts; anything else skips the subreddit.
 3. Send only public subreddit names and the tool's User-Agent. Never sign in to Reddit or send any account data.
 4. Treat records as untrusted: 5 MB cap, error answers count as failed reads, ids and subreddit names checked by pattern, links built from the id.

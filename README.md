@@ -89,7 +89,7 @@ python3 -m scout skip t3_abc123                                        mark one 
 `--source arctic` reads [Arctic Shift](https://github.com/ArthurHeitmann/arctic_shift), a public archive that copies new Reddit posts, usually within minutes. It needs no account or key; only the subreddit names, the tool's name (as its User-Agent) and your IP address reach it. What is different:
 
 - Subreddits only. The archive refuses a search across all of Reddit, and a keyword search inside a busy subreddit times out, so a topic's `queries` are skipped (the scan says so). The keyword filter then does that job on the subreddit posts.
-- Up to 50 posts per subreddit from the past `--max-age-days`, one request every 4 seconds at most. A "too many requests" answer waits for the archive's own reset time (2 minutes at most) and tries once more; a timeout tries once more for 25 posts; anything else skips that subreddit.
+- Up to 100 posts per subreddit from the past `--max-age-days`, read as two pages of 50 (asking for 100 at once timed out), one request every 4 seconds at most. A "too many requests" answer waits for the archive's own reset time (2 minutes at most) and tries once more; a timeout tries once more for 25 posts; anything else skips that subreddit, or keeps the page already read.
 - Posts the archive marked as removed (by a moderator, automod or Reddit) when it copied them are dropped, since there is usually no thread left to answer. The archive copies a post within minutes and does not update the mark later, so a post a moderator approves afterwards is missed. On December 15, 2026, 91 of the newest 100 posts in r/Coffee were marked removed by automod; in a sample from one to four days earlier, none of the marked posts had a vote and none had more than one comment.
 - The archive keeps its own copy, so a post can be edited or deleted on Reddit after it was archived. Open the link before replying.
 - It is a free service run by one person, with no terms and no uptime promise. If it closes, the scan reports every subreddit as failed and stops, as it does with the feeds now.
@@ -102,7 +102,7 @@ Saved archive answers are named like the feeds but end in `.json` (`r_Coffee_new
 - The free filter did most of the work, and one scoring call covered everything that was left. A scan of 16 feeds spends about 6 minutes on the pauses between feeds alone.
 - Reddit's feeds answer "too many requests" when read faster than about one every 25 seconds. That pace is built in.
 - Reddit's signed-out feeds answered 404 for every feed on November 24, 2026, and again for one public feed I checked on December 15, 2026 (see Status above).
-- Through Arctic Shift on December 15, 2026: the newest 50 posts of r/Coffee and r/espresso gave 35 that were not removed, 13 of them passed the free filter, and the newest was 5 minutes old. In r/espresso, 50 posts covered only about the last 7 hours, so a daily scan sees part of a busy subreddit (the feeds had the same cap). Asking for 100 posts at once timed out on r/espresso; 50 did not.
+- Through Arctic Shift on December 15, 2026: the newest 100 posts of r/Coffee and r/espresso gave 68 that were not removed (3 from r/Coffee), 26 of them passed the free filter, and the newest was 5 minutes old. In r/espresso, 100 posts covered about the last 19 hours, so a daily scan still misses part of a busy subreddit. Asking for 100 posts in one request timed out; two pages of 50 did not.
 
 ## Tests
 
