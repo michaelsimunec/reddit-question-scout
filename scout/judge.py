@@ -91,20 +91,23 @@ def score(cands: list[dict], about: str, model: Model) -> bool:
     except RuntimeError:
         scores = {}
     for p in cands:
-        if p["id"] in scores:
+        p["scored"] = p["id"] in scores
+        if p["scored"]:
             p["relevance"], p["why"] = scores[p["id"]]
         else:
             p["relevance"] = min(FALLBACK_MAX, 2.0 + p["keyword_hits"])
             p["why"] = "keyword match only (the model did not score it)"
-    return bool(scores)
+    return any(p["scored"] for p in cands)
 
 
 def draft_problems(draft: str, never_mention: list[str]) -> list[str]:
-    """Reasons a draft can't be shown: a link, an em dash, or a name the topic file says never to mention."""
+    """Reasons a draft can't be shown: a link (also a bare domain like example.com or "dot com"), an em
+    dash, or a name the topic file says never to mention."""
     problems = []
-    if re.search(r"https?://|www\.", draft, re.I):
+    if re.search(r"https?://|www\.|\b[a-z0-9-]+\.(?:com|net|org|io|co|ai|app|dev|shop|store|ly|ca|uk)\b|\bdot com\b",
+                 draft, re.I):
         problems.append("has a link")
-    if "—" in draft:
+    if "\u2014" in draft:
         problems.append("has an em dash")
     problems += [f"mentions {name}" for name in never_mention if name and name.lower() in draft.lower()]
     return problems

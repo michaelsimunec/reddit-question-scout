@@ -20,7 +20,7 @@ KEYWORDS = filters.compile_keywords(TOPIC["keywords"])
 
 
 def demo_posts():
-    return feeds.read_all(feeds.topic_feeds(TOPIC), feeds.folder_source(FEEDS))
+    return feeds.read_all(feeds.topic_feeds(TOPIC), feeds.folder_source(FEEDS))[0]
 
 
 def post(pid="t3_x", title="How do I dial in espresso?", body="", hours=1, sub="espresso"):
@@ -42,6 +42,13 @@ class Feeds(unittest.TestCase):
         p = next(p for p in posts if p["id"] == "t3_demo001")
         self.assertNotIn("submitted by", p["body"])
         self.assertEqual(p["subreddit"], "Coffee")
+
+    def test_hostile_and_zoneless_feeds(self):
+        bomb = b'<?xml version="1.0"?><!DOCTYPE f [<!ENTITY a "aaaa">]><feed>&a;</feed>'
+        self.assertEqual(feeds.parse_feed(bomb), [])
+        entry = (b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>t3_z</id><title>How?</title>'
+                 b'<published>2026-12-10T10:00:00</published></entry></feed>')
+        self.assertEqual(feeds.parse_feed(entry)[0]["created"].tzinfo, timezone.utc)
 
     def test_removed_body_and_bad_xml(self):
         self.assertEqual(next(p for p in demo_posts() if p["id"] == "t3_demo005")["body"], "")
@@ -128,7 +135,7 @@ class Judge(unittest.TestCase):
     def test_draft_rules(self):
         p = {**self.cands()[0], "subreddit": "espresso"}
         self.assertEqual(judge.draft(p, "a home barista", [], lambda _: "Grind finer."), "Grind finer.")
-        for bad in ("See https://example.com", "Grind finer — trust me", "Example Roasters beans are best"):
+        for bad in ("See https://example.com", "Grind finer \u2014 trust me", "Buy at beanshop.com", "Try beanshop dot com", "Example Roasters beans are best"):
             self.assertEqual(judge.draft(p, "a home barista", ["Example Roasters"], lambda _, b=bad: b), "")
 
         def down(prompt):
@@ -158,7 +165,8 @@ class Scan(unittest.TestCase):
         def model(prompt):
             if prompt.startswith("You screen"):
                 return json.dumps([{"id": "t3_demo001", "score": 9, "why": "a"}, {"id": "t3_demo007", "score": 8, "why": "b"},
-                                   {"id": "t3_demo009", "score": 7, "why": "c"}])
+                                   {"id": "t3_demo009", "score": 7, "why": "c"}, {"id": "t3_demo005", "score": 2, "why": "d"},
+                                   {"id": "t3_demo003", "score": 1, "why": "e"}])
             return "Grind finer and keep the dose."
         with tempfile.TemporaryDirectory() as tmp:
             conn = store.connect(Path(tmp) / "seen.db")
@@ -168,6 +176,20 @@ class Scan(unittest.TestCase):
             self.assertEqual(len(store.seen_ids(conn)), 5)
             self.assertEqual(scan(self.args(), conn, model), "")  # second scan: all seen
 
+    def test_model_outage_leaves_posts_unseen(self):
+        def down(prompt):
+            raise RuntimeError("signed out")
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = store.connect(Path(tmp) / "seen.db")
+            scan(self.args(), conn, down)
+            self.assertEqual(store.seen_ids(conn), set())  # scored next time instead of lost
+
+    def test_all_feeds_failing_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit) as e:
+                scan(Namespace(**{**vars(self.args()), "feeds": Path(tmp)}), store.connect(Path(tmp) / "s.db"))
+            self.assertIn("feeds failed", str(e.exception))
+
     def test_digest_age_text(self):
         self.assertEqual([digest.age_text(h) for h in (3, 47, 50)], ["3 h", "47 h", "2 days"])
 
@@ -176,7 +198,7 @@ class Scan(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         text = (ROOT / "examples/digest.md").read_text()
         self.assertIn("3 of 5 candidate posts", text)
-        self.assertNotIn("—", text)
+        self.assertNotIn("\u2014", text)
 
 
 class CommandLine(unittest.TestCase):

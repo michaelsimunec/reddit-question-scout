@@ -17,12 +17,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
 ATOM = "{http://www.w3.org/2005/Atom}"
 USER_AGENT = "python:reddit-question-scout:v1.0 (personal question digest)"
+MAX_FEED_BYTES = 5_000_000  # a real feed is far smaller; this caps a hostile one
 PAUSE_S = 25        # Reddit's feeds answer 429 (too many requests) when read faster than about one every 25 s
 RETRY_WAIT_S = 35
 TIMEOUT_S = 20
@@ -69,7 +70,7 @@ def http_source(pause_s: float = PAUSE_S) -> Source:
             for attempt in (1, 2):
                 try:
                     with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
-                        return r.read()
+                        return r.read(MAX_FEED_BYTES)
                 except urllib.error.HTTPError as e:
                     if e.code == 429 and attempt == 1:
                         time.sleep(RETRY_WAIT_S)
@@ -94,6 +95,10 @@ def plain_text(content: str) -> str:
 def parse_feed(data: bytes) -> list[dict]:
     """Posts from one Atom feed. Search feeds also list communities (ids starting t5_); only posts (t3_)
     are kept. Feeds carry no vote or comment counts."""
+    # Feeds are untrusted: a real Atom feed never declares a DOCTYPE or entities, so anything that does
+    # is refused before parsing (no entity expansion tricks).
+    if b"<!DOCTYPE" in data[:4096].upper() or b"<!ENTITY" in data.upper():
+        return []
     try:
         root = ET.fromstring(data)
     except ET.ParseError:
@@ -109,6 +114,8 @@ def parse_feed(data: bytes) -> list[dict]:
             created = datetime.fromisoformat(stamp)
         except ValueError:
             continue
+        if created.tzinfo is None:  # a stamp with no zone is read as UTC
+            created = created.replace(tzinfo=timezone.utc)
         body = plain_text(e.findtext(f"{ATOM}content") or "")
         posts.append({
             "id": pid,
@@ -121,11 +128,15 @@ def parse_feed(data: bytes) -> list[dict]:
     return posts
 
 
-def read_all(feeds: list[Feed], source: Source) -> list[dict]:
-    """Every post from every feed, once each (the same post often shows up in a subreddit and a search)."""
+def read_all(feeds: list[Feed], source: Source) -> tuple[list[dict], int]:
+    """Every post from every feed, once each (the same post often shows up in a subreddit and a search),
+    and how many feeds could be read at all."""
     posts: dict[str, dict] = {}
+    read = 0
     for path, params in feeds:
         data = source(path, params)
+        if data:
+            read += 1
         for p in parse_feed(data) if data else []:
             posts.setdefault(p["id"], p)
-    return list(posts.values())
+    return list(posts.values()), read

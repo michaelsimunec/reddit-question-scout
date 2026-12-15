@@ -22,7 +22,10 @@ from . import digest, feeds, filters, judge, store
 def scan(a: argparse.Namespace, conn, model: judge.Model = judge.ask_model) -> str:
     topic = json.loads(a.topic.read_text())
     source = feeds.folder_source(a.feeds) if a.feeds else feeds.http_source()
-    posts = feeds.read_all(feeds.topic_feeds(topic), source)
+    wanted = feeds.topic_feeds(topic)
+    posts, read = feeds.read_all(wanted, source)
+    if wanted and not read:
+        sys.exit(f"all {len(wanted)} feeds failed, so nothing was scanned (see the skip notes above).")
     now = a.now or datetime.now(timezone.utc)
     cands = filters.candidates(posts, filters.compile_keywords(topic["keywords"]), store.seen_ids(conn), now,
                                a.max_age_days)
@@ -35,8 +38,11 @@ def scan(a: argparse.Namespace, conn, model: judge.Model = judge.ask_model) -> s
     picks = [p for p in cands if p["relevance"] >= judge.PICK_SCORE][:a.max_picks]
     for p in picks:
         p["draft"] = judge.draft(p, topic["reply_as"], topic.get("never_mention", []), model)
-    for p in cands:  # everything scored counts as seen, so it is never scored again
-        store.mark(conn, p, "picked" if p in picks else "filtered")
+    # Only posts the model actually scored count as seen. A post the model missed, or every post when the
+    # model was unreachable, stays unseen so the next scan scores it.
+    for p in cands:
+        if p["scored"]:
+            store.mark(conn, p, "picked" if p in picks else "filtered")
     return digest.render(picks, len(cands), now, topic["name"])
 
 

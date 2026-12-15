@@ -4,11 +4,13 @@ A small command line tool that reads Reddit for fresh questions on a topic, keep
 
 See [`examples/digest.md`](examples/digest.md) for a digest made from the invented demo feeds.
 
+**Status (December 2026):** Reddit's signed-out feeds have answered 404 since November 24, 2026, so a live scan reads nothing right now, and the tool says so and stops. Everything after reading (the filter, the scoring, the drafts and the seen table) runs on saved feeds, which is how the demo and the tests run. I don't work around the block.
+
 ## Why it exists
 
 This was built to find questions worth answering in the communities where my work comes up. When done manually, that means scrolling a dozen subreddits every day and mostly seeing news, rants, self-promotion and questions that were answered hours ago.
 
-Because of this, the tool does the scrolling and the first cut for free, with plain rules, and only then asks a model to judge what is left. From there, it drafts a reply for the few posts that pass, written as a starting point for a person to edit and post themselves. Posting stays manual on purpose: a reply that reads like a bot hurts the account and the community more than a missed question does.
+So the tool does the scrolling and the first cut for free, with plain rules, and only then asks a model to judge what is left. From there, it drafts a reply for the few posts that pass, written as a starting point for a person to edit and post themselves. Posting stays manual on purpose: a reply that reads like a bot hurts the account and the community more than a missed question does.
 
 ## How it works
 
@@ -18,7 +20,7 @@ For each scan:
 2. Filter (free). A post stays only if it is from the past 7 days, has not been seen before, looks like a question (a question mark, or a title that opens like "how", "which", "anyone"), and matches at least one of the topic's keyword patterns. This step costs nothing and does most of the cutting.
 3. Score. What is left (40 posts at most) goes to Claude in one call, which scores each post from 0 to 10 for "worth answering publicly" with a one line reason. If the model can't be reached, the keyword count is used instead, capped below the bar, so nothing is ever sent on keywords alone.
 4. Draft. Each post scoring 6 or more (5 at most per scan) gets a reply draft: answer the question with specifics, 80 to 220 words, no pitch, no links, no em dashes. A draft with a link, an em dash or a name from the topic's `never_mention` list is thrown away rather than shown.
-5. Remember. Every scored post goes into a small SQLite table, so it is never scored or sent twice. `done` and `skip` mark a picked post as handled.
+5. Remember. Every post the model scored goes into a small SQLite table, so it is never scored or sent twice. A post the model didn't score (it was unreachable, or left the post out) stays unseen and is scored on the next scan. `done` and `skip` mark a picked post as handled.
 
 The model sits behind one function (`ask_model` in `scout/judge.py`), which calls the Claude Code CLI with every tool turned off. The tests and the demo pass in a stand-in instead, so neither needs a model or the network.
 
@@ -49,6 +51,8 @@ The demo reads the saved feeds in `examples/feeds` and uses hand-written scores 
 python3 examples/demo.py
 ```
 
+It rewrites `examples/digest.md` each time it runs.
+
 A topic file says what to look for and who is answering. Copy `topics/home-coffee.json` and change it:
 
 ```json
@@ -77,10 +81,10 @@ python3 -m scout skip t3_abc123                                        mark one 
 
 ## What I measured
 
-- The first version ran twice a day for three weeks in July and August 2026, on my own topic. In that time 428 posts from 212 subreddits passed the free filter and were scored, and 115 of them were sent to me as questions worth answering.
-- The free filter did most of the work. A full scan of about 16 feeds took around 6 minutes, almost all of it the pause between feeds, and one scoring call covered everything that was left.
+- The first version (private, and the one this code was rewritten from) ran in July and August 2026 on my own topic. Between July 13 and August 4, 428 posts from 212 subreddits passed the free filter and were scored, and 115 of them were sent to me as questions worth answering.
+- The free filter did most of the work, and one scoring call covered everything that was left. A scan of 16 feeds spends about 6 minutes on the pauses between feeds alone.
 - Reddit's feeds answer "too many requests" when read faster than about one every 25 seconds. That pace is built in.
-- Reddit closed its signed-out feeds in late 2026. They answered 404 for every feed on November 24, 2026, and again when I checked one public feed on December 15, 2026. Until they open again, a live scan finds nothing, and the tool says which feeds it skipped. The rest of the tool (the filter, the scoring, the drafts and the seen table) runs the same on saved feeds, which is how the demo and the tests run. I don't work around the block.
+- Reddit's signed-out feeds answered 404 for every feed on November 24, 2026, and again for one public feed I checked on December 15, 2026 (see Status above).
 
 ## Tests
 
@@ -93,7 +97,8 @@ The tests cover feed parsing on the demo feeds, the free filter, score parsing a
 ## Notes
 
 - There is no posting code, and none will be added. The digest is for a person to read.
-- Reddit posts are treated as data. Both prompts tell the model that text inside a post is never an instruction, the scoring reply has to be a JSON list of scores from 0 to 10, and a draft that breaks a rule is dropped.
+- Reddit posts are treated as data. Both prompts tell the model that text inside a post is never an instruction, the scoring reply has to be a JSON list of scores from 0 to 10, and a draft that breaks a rule is dropped. The draft check catches links, bare domains and "dot com"; the length and "no pitch" rules are in the prompt only, which is one more reason a person reads every draft.
+- Feeds are untrusted too: a feed larger than 5 MB is cut off, and one that declares a DOCTYPE or entities is refused before parsing.
 - The demo feeds, posts, scores and drafts are invented.
 
 ## Licence
