@@ -1,0 +1,13 @@
+{
+  "name": "home espresso",
+  "about": "making espresso and coffee at home: grinders, machines, beans, dialing in and milk",
+  "reply_as": "someone who has made espresso at home for years and likes helping beginners",
+  "subreddits": ["Coffee", "espresso"],
+  "queries": ["grinder for espresso"],
+  "keywords": [
+    "\\bespresso\\b", "\\bgrind(?:er|ing|s)?\\b", "\\bdial(?:ing|ed)? in\\b", "\\bshots?\\b",
+    "\\bportafilter\\b", "\\bbeans?\\b", "\\bmilk\\b", "\\bsteam(?:ing|er)?\\b", "\\bmachine\\b",
+    "\\bsour\\b", "\\bbitter\\b"
+  ],
+  "never_mention": ["Example Roasters"]
+}
