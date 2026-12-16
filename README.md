@@ -16,6 +16,21 @@ So the tool does the scrolling and the first cut for free, with plain rules, and
 
 For each scan:
 
+```mermaid
+flowchart LR
+    T(["Topic file"]) ==> R["Read feeds"]
+    R ==> FL["Free filter"]
+    FL ==> S{{"Score: Claude"}}
+    S ==>|6 or more| DR{{"Draft: Claude"}}
+    DR ==> OUT(["Digest"])
+    S -.-> DB[("Seen posts")]
+
+    classDef key stroke:#0969da,stroke-width:3px
+    classDef out fill:#1a7f37,stroke:#1a7f37,color:#ffffff
+    class S,DR key
+    class OUT out
+```
+
 1. Read. For every subreddit in the topic file, the newest posts, and for every search query, a sitewide search of the past week. Reddit's Atom feeds are read signed out, one at a time, about 25 seconds apart, since they answer "too many requests" when read faster. A post that shows up in more than one feed is kept once. With `--source arctic`, see "Where posts come from" below.
 2. Filter (free). A post stays only if it is from the past 7 days, has not been seen before, looks like a question (a question mark, or a title that opens like "how", "which", "anyone"), and matches at least one of the topic's keyword patterns. This step costs nothing and does most of the cutting.
 3. Score. What is left (40 posts at most) goes to Claude in one call, which scores each post from 0 to 10 for "worth answering publicly" with a one line reason. If the model can't be reached, the keyword count is used instead, capped below the bar, so nothing is ever sent on keywords alone.
