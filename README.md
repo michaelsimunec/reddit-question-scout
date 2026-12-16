@@ -1,5 +1,7 @@
 # reddit-question-scout
 
+[![tests](https://github.com/michaelsimunec/reddit-question-scout/actions/workflows/tests.yml/badge.svg)](https://github.com/michaelsimunec/reddit-question-scout/actions/workflows/tests.yml) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white) ![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue) ![dependencies](https://img.shields.io/badge/dependencies-none-lightgrey)
+
 A small command line tool that reads Reddit for fresh questions on a topic, keeps the ones a person could genuinely help with, and drafts a reply for each one. The result is a short digest in Markdown: the question, why it was picked, the link, and a draft to edit. It never posts. Answering stays with the person, by design.
 
 See [`examples/digest.md`](examples/digest.md) for a digest made from the invented demo feeds.
